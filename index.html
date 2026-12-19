@@ -303,7 +303,7 @@
     <div class="team-title sheet-title">📊 Googleスプレッドシート連携</div>
     <div class="team-info-box">
       <input type="text" id="sheet-id-input" placeholder="スプレッドシートIDを入力" oninput="sendState()">
-      <button class="btn-action" onclick="fetchSheetData()">データ読み込み</button>
+      <button class="btn-action" onclick="fetchSheetData(false)">データ読み込み</button>
     </div>
 
     <div class="team-title blue-team-title">BLUE TEAM (左側)</div>
@@ -409,25 +409,29 @@
       ]}
     ];
 
-    const TOPIC_URL = "https://ntfy.sh/josefu_val_overlay_2026_secret_oick";
+    // ピック画面専用トピック（タイポ修正済み）
+    const TOPIC_URL = "https://ntfy.sh/josefu_val_overlay_2026_secret_pick";
+    const CLIENT_ID = Math.random().toString(36).slice(2);
+    const isOBS = window.location.search.includes('obs');
+
     let loadedTeamsData = [];
+    let lastLoadedSheetId = "";
+    let pendingPresets = null;
     let isRemoteUpdating = false;
 
-    // スプレッドシートから取得した文字列（=IMAGE("...") や URL）を安全に処理して表示する関数
     function setSafeImage(url, imgElement) {
       if (!url) {
         imgElement.style.display = 'none';
+        imgElement.dataset.lastUrl = '';
         return;
       }
       let val = String(url).trim();
 
-      // =IMAGE("...") の形式で入力されている場合、中のURLを抽出する
       const matchImageFunc = val.match(/=IMAGE\s*\(\s*["']([^"']+)["']\s*\)/i);
       if (matchImageFunc && matchImageFunc[1]) {
         val = matchImageFunc[1];
       }
 
-      // GoogleドライブのリンクからファイルIDを抽出して再構築
       if (val.includes("drive.google.com") || val.includes("googleusercontent.com")) {
         let fileId = "";
         const matchId = val.match(/\/d\/([a-zA-Z0-9_-]+)/);
@@ -444,7 +448,12 @@
         }
       }
 
-      // ローカル画像の場合
+      // 同じURLなら再読み込みしない（チラつき防止）
+      if (imgElement.dataset.lastUrl === val && imgElement.style.display !== 'none') {
+        return;
+      }
+      imgElement.dataset.lastUrl = val;
+
       if (!val.startsWith("http://") && !val.startsWith("https://")) {
         const cleaned = val.toLowerCase().replace(/\s+/g, '');
         imgElement.src = cleaned.endsWith('.png') ? `images/${cleaned}` : `images/${cleaned}.png`;
@@ -452,7 +461,6 @@
         return;
       }
 
-      // 外部画像（Googleドライブ等）をCanvas経由で読み込み（CORS回避）
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = function() {
@@ -510,7 +518,7 @@
       for (let i = 1; i <= 5; i++) {
         const id = `blue-${i}`;
         const defaultName = `Player ${i}`;
-        
+
         blueCtrl.innerHTML += `
           <div class="player-row">
             <span class="player-label" style="color:#00b4d8;">BLUE Player ${i}</span>
@@ -555,19 +563,21 @@
           </div>`;
       }
 
-      const isOBS = window.location.search.includes('obs');
       if (isOBS) {
-        document.getElementById('admin-panel').classList.add('panel-hidden');
-        document.getElementById('toggle-btn').style.display = 'none';
+        const style = document.createElement('style');
+        style.innerHTML = '#admin-panel, #toggle-btn { display: none !important; }';
+        document.head.appendChild(style);
       }
 
-      listenForUpdates();
+      loadLatestState().finally(() => {
+        listenForUpdates();
+      });
     }
 
-    function fetchSheetData() {
+    function fetchSheetData(silent = false) {
       const sheetId = document.getElementById('sheet-id-input').value.trim();
       if (!sheetId) {
-        alert("スプレッドシートIDを入力してください");
+        if (!silent) alert("スプレッドシートIDを入力してください");
         return;
       }
 
@@ -582,11 +592,10 @@
 
           rows.forEach(row => {
             if (!row.c || !row.c[0]) return;
-            
-            const teamName = (row.c[0] && row.c[0].v) ? String(row.c[0].v).trim() : ""; 
+
+            const teamName = (row.c[0] && row.c[0].v) ? String(row.c[0].v).trim() : "";
             const teamShort = (row.c[1] && row.c[1].v) ? String(row.c[1].v).trim() : "";
-            
-            // =IMAGE(...) が入っている場合に対応してURLを抽出
+
             let teamLogo = "";
             if (row.c[2]) {
               const rawLogo = row.c[2].v !== undefined ? row.c[2].v : (row.c[2].f !== undefined ? row.c[2].f : "");
@@ -598,7 +607,7 @@
                 teamLogo = strLogo;
               }
             }
-            
+
             const players = [];
             for (let col = 3; col < row.c.length; col++) {
               if (row.c[col] && row.c[col].v) {
@@ -616,13 +625,27 @@
             }
           });
 
+          lastLoadedSheetId = sheetId;
           updateTeamDropdowns();
-          sendState();
-          alert(`${loadedTeamsData.length} 件のチーム情報を読み込みました！（=IMAGEの抽出にも対応しました）`);
+
+          if (pendingPresets) {
+            if (pendingPresets.blue !== undefined) {
+              document.getElementById('select-team-blue-preset').value = pendingPresets.blue;
+            }
+            if (pendingPresets.red !== undefined) {
+              document.getElementById('select-team-red-preset').value = pendingPresets.red;
+            }
+            pendingPresets = null;
+          }
+
+          if (!silent) {
+            sendState();
+            alert(`${loadedTeamsData.length} 件のチーム情報を読み込みました！`);
+          }
         })
         .catch(err => {
           console.error(err);
-          alert("データの取得に失敗しました。スプレッドシートのアクセス権を確認してください。");
+          if (!silent) alert("データの取得に失敗しました。スプレッドシートのアクセス権を確認してください。");
         });
     }
 
@@ -644,6 +667,8 @@
       if (idx === "") return;
 
       const team = loadedTeamsData[idx];
+      if (!team) return;
+
       document.getElementById(`team-${side}-name-input`).value = team.teamName;
       document.getElementById(`team-${side}-short-input`).value = team.teamShort;
       document.getElementById(`team-${side}-logo-input`).value = team.teamLogo;
@@ -656,7 +681,7 @@
             optionsHtml += `<option value="${p}">${p}</option>`;
           });
           playerSelect.innerHTML = optionsHtml;
-          
+
           if (team.players[i - 1]) {
             playerSelect.value = team.players[i - 1];
           }
@@ -687,12 +712,13 @@
       document.getElementById('team-blue-name-input').value = "SETOUCHI SPARKS";
       document.getElementById('team-blue-short-input').value = "";
       document.getElementById('team-blue-logo-input').value = "";
-      
+
       document.getElementById('team-red-name-input').value = "AXELIA A";
       document.getElementById('team-red-short-input').value = "";
       document.getElementById('team-red-logo-input').value = "";
 
       loadedTeamsData = [];
+      lastLoadedSheetId = "";
       updateTeamDropdowns();
 
       for (let i = 1; i <= 5; i++) {
@@ -713,20 +739,22 @@
       sendState();
     }
 
-    function renderUI(data) {
+    function renderUI(data, ignoreSender = false) {
       if (!data) return;
+      if (!ignoreSender && data.senderId && data.senderId === CLIENT_ID) return;
+
       isRemoteUpdating = true;
 
       if (data.sheetId !== undefined) {
         document.getElementById('sheet-id-input').value = data.sheetId;
+        // 管理画面側で新しいシートIDを受信したら自動でシートを読み込む（4KB制限回避）
+        if (!isOBS && data.sheetId && data.sheetId !== lastLoadedSheetId) {
+          pendingPresets = data.selectedPresets || null;
+          fetchSheetData(true);
+        }
       }
 
-      if (data.loadedTeamsData) {
-        loadedTeamsData = data.loadedTeamsData;
-        updateTeamDropdowns();
-      }
-
-      if (data.selectedPresets) {
+      if (data.selectedPresets && loadedTeamsData.length > 0) {
         if (data.selectedPresets.blue !== undefined) {
           document.getElementById('select-team-blue-preset').value = data.selectedPresets.blue;
         }
@@ -789,7 +817,7 @@
     function sendState() {
       if (isRemoteUpdating) return;
 
-      const sheetId = document.getElementById('sheet-id-input').value;
+      const sheetId = document.getElementById('sheet-id-input').value.trim();
       const gameTitle = document.getElementById('game-title-input').value;
       document.getElementById('game-title-display').innerText = gameTitle;
 
@@ -823,9 +851,10 @@
 
       clearTimeout(sendTimer);
       sendTimer = setTimeout(() => {
+        // loadedTeamsData は送らないことで ntfy.sh の 4KB 制限を回避
         const data = {
+          senderId: CLIENT_ID,
           sheetId: sheetId,
-          loadedTeamsData: loadedTeamsData,
           selectedPresets: {
             blue: document.getElementById('select-team-blue-preset').value,
             red: document.getElementById('select-team-red-preset').value
@@ -856,6 +885,28 @@
       }, 100);
     }
 
+    // 起動時に直近の最新状態を取得して復元する
+    function loadLatestState() {
+      return fetch(TOPIC_URL + "/json?poll=1&since=24h")
+        .then(res => res.text())
+        .then(text => {
+          const lines = text.trim().split('\n').filter(Boolean);
+          for (let i = lines.length - 1; i >= 0; i--) {
+            try {
+              const msg = JSON.parse(lines[i]);
+              if (msg && msg.message) {
+                const data = JSON.parse(msg.message);
+                if (data && data.players) {
+                  renderUI(data, true);
+                  break;
+                }
+              }
+            } catch (e) {}
+          }
+        })
+        .catch(err => console.warn("初期状態の取得スキップ:", err));
+    }
+
     function listenForUpdates() {
       const eventSource = new EventSource(TOPIC_URL + "/sse");
       eventSource.onmessage = (event) => {
@@ -865,7 +916,9 @@
             const data = JSON.parse(message.message);
             renderUI(data);
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn("受信データのパース失敗:", e);
+        }
       };
     }
 
