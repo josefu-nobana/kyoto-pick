@@ -483,9 +483,10 @@
       ]}
     ];
 
-    // ピック画面専用トピック
+    // 受信はntfy.sh直接、送信はVercel中継API経由（CORS回避）
     const TOPIC_NAME = "josefu_val_overlay_2026_secret_pick";
     const TOPIC_URL = "https://ntfy.sh/" + TOPIC_NAME;
+    const PUBLISH_URL = "/api/publish";
     const CLIENT_ID = Math.random().toString(36).slice(2, 6).toUpperCase();
     const isOBS = window.location.search.includes('obs');
 
@@ -849,7 +850,6 @@
     function renderUI(data, ignoreSender = false) {
       if (!data) return;
 
-      // 自分の送信の折り返し受信：入力上書きはせずSSE疎通確認だけログに表示
       if (!ignoreSender && data.senderId && data.senderId === CLIENT_ID) {
         document.getElementById('sync-last-rx').innerText = `${getTimeStr()} (自分)`;
         addSyncLog("SSE折り返し確認OK（配信届いています）", "log-rx");
@@ -1003,14 +1003,18 @@
           addSyncLog(`警告: 容量大 (${bytes}B / 上限4096B)`, "log-warn");
         }
 
-        fetch(TOPIC_URL, {
+        fetch(PUBLISH_URL, {
           method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           body: payload
         })
         .then(res => {
           if (res.status === 429) {
             setSyncStatus("🔴 送信制限中 (429)", "#ff6b6b");
             addSyncLog("送信制限(429) 少し待ってください", "log-err");
+          } else if (res.status === 404) {
+            setSyncStatus("🔴 API未配置 (404)", "#ff6b6b");
+            addSyncLog("api/publish.js が見つかりません", "log-err");
           } else if (!res.ok) {
             setSyncStatus(`🔴 送信エラー (${res.status})`, "#ff6b6b");
             addSyncLog(`送信エラー HTTP ${res.status}`, "log-err");
@@ -1023,7 +1027,7 @@
         .catch(err => {
           console.error("送信エラー:", err);
           setSyncStatus("🔴 通信エラー", "#ff6b6b");
-          addSyncLog("送信失敗（ネット接続確認）", "log-err");
+          addSyncLog(`送信失敗(${bytes}B): ${err.message}`, "log-err");
         });
       }, immediate ? 50 : 350);
     }
