@@ -48,6 +48,63 @@
 
     .panel-hidden { display: none !important; }
 
+    /* --- 同期モニター --- */
+    #sync-monitor {
+      background: rgba(0, 0, 0, 0.45);
+      border: 1px solid #364966;
+      border-radius: 6px;
+      padding: 8px;
+      margin-bottom: 12px;
+      font-size: 11px;
+    }
+    .sync-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-weight: bold;
+    }
+    .sync-meta {
+      color: #b8c7d9;
+      font-size: 10px;
+      line-height: 1.5;
+      margin-bottom: 6px;
+      word-break: break-all;
+    }
+    .sync-actions {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .sync-btn {
+      flex: 1;
+      background: #233447;
+      color: #fff;
+      border: 1px solid #486284;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 11px;
+      cursor: pointer;
+      font-weight: bold;
+    }
+    .sync-btn:hover { background: #2f4660; }
+    #sync-log {
+      background: #0b1219;
+      border: 1px solid #243547;
+      border-radius: 4px;
+      padding: 5px;
+      max-height: 92px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 10px;
+      line-height: 1.4;
+      color: #d0dde8;
+    }
+    .log-ok { color: #2ecc71; }
+    .log-rx { color: #38bdf8; }
+    .log-warn { color: #ffb142; }
+    .log-err { color: #ff6b6b; }
+
     .team-title {
       font-size: 13px;
       font-weight: bold;
@@ -293,7 +350,24 @@
   <button id="toggle-btn" onclick="togglePanel()">⚙️ 管理パネル 開閉</button>
 
   <div id="admin-panel">
-    <h3 style="margin: 0 0 10px 0; color: #ff4655; font-size: 15px;">大会オーバーレイ管理</h3>
+    <h3 style="margin: 0 0 8px 0; color: #ff4655; font-size: 15px;">大会オーバーレイ管理</h3>
+
+    <!-- 同期状態モニター -->
+    <div id="sync-monitor">
+      <div class="sync-header">
+        <span id="sync-status" style="color:#ffb142;">🟡 接続中...</span>
+        <span id="sync-client-id" style="color:#8fa3b8; font-weight:normal;">ID: ----</span>
+      </div>
+      <div class="sync-meta">
+        <div>チャンネル: <strong id="sync-topic-name">-</strong></div>
+        <div>最終送信: <span id="sync-last-tx">なし</span> / 最終受信: <span id="sync-last-rx">なし</span></div>
+      </div>
+      <div class="sync-actions">
+        <button class="sync-btn" onclick="sendState(true)">📤 今すぐ強制同期</button>
+        <button class="sync-btn" onclick="manualReconnect()">🔄 再接続</button>
+      </div>
+      <div id="sync-log"><div>起動中...</div></div>
+    </div>
 
     <div class="btn-group">
       <button class="btn-control btn-char" onclick="resetCharacters()">キャラクター</button>
@@ -302,7 +376,7 @@
 
     <div class="team-title sheet-title">📊 Googleスプレッドシート連携</div>
     <div class="team-info-box">
-      <input type="text" id="sheet-id-input" placeholder="スプレッドシートIDを入力" oninput="sendState()">
+      <input type="text" id="sheet-id-input" placeholder="スプレッドシートIDを入力" onchange="sendState(true)">
       <button class="btn-action" onclick="fetchSheetData(false)">データ読み込み</button>
     </div>
 
@@ -323,7 +397,7 @@
     <div class="team-title map-title">MAP & GAME INFO</div>
     <div class="team-info-box">
       <input type="text" id="game-title-input" value="Game1" oninput="sendState()" placeholder="表記 (例: Game1, FINAL)">
-      <select id="map-select" onchange="sendState()"></select>
+      <select id="map-select" onchange="sendState(true)"></select>
     </div>
 
     <div class="team-title red-team-title">RED TEAM (右側)</div>
@@ -409,15 +483,42 @@
       ]}
     ];
 
-    // ピック画面専用トピック（タイポ修正済み）
-    const TOPIC_URL = "https://ntfy.sh/josefu_val_overlay_2026_secret_pick";
-    const CLIENT_ID = Math.random().toString(36).slice(2);
+    // ピック画面専用トピック
+    const TOPIC_NAME = "josefu_val_overlay_2026_secret_pick";
+    const TOPIC_URL = "https://ntfy.sh/" + TOPIC_NAME;
+    const CLIENT_ID = Math.random().toString(36).slice(2, 6).toUpperCase();
     const isOBS = window.location.search.includes('obs');
 
     let loadedTeamsData = [];
     let lastLoadedSheetId = "";
     let pendingPresets = null;
     let isRemoteUpdating = false;
+    let eventSource = null;
+    let reconnectTimer = null;
+    const syncLogs = [];
+
+    function getTimeStr() {
+      const d = new Date();
+      return d.toTimeString().slice(0, 8);
+    }
+
+    function setSyncStatus(text, color) {
+      const el = document.getElementById('sync-status');
+      if (el) {
+        el.innerText = text;
+        el.style.color = color || '#ffffff';
+      }
+    }
+
+    function addSyncLog(msg, cls = "") {
+      syncLogs.unshift({ time: getTimeStr(), msg, cls });
+      if (syncLogs.length > 6) syncLogs.pop();
+      const box = document.getElementById('sync-log');
+      if (!box) return;
+      box.innerHTML = syncLogs
+        .map(item => `<div class="${item.cls}">[${item.time}] ${item.msg}</div>`)
+        .join('');
+    }
 
     function setSafeImage(url, imgElement) {
       if (!url) {
@@ -448,7 +549,6 @@
         }
       }
 
-      // 同じURLなら再読み込みしない（チラつき防止）
       if (imgElement.dataset.lastUrl === val && imgElement.style.display !== 'none') {
         return;
       }
@@ -485,7 +585,7 @@
     }
 
     function createAgentSelectHTML(id) {
-      let html = `<select id="select-agent-${id}" onchange="sendState()">`;
+      let html = `<select id="select-agent-${id}" onchange="sendState(true)">`;
       agents.forEach(group => {
         html += `<optgroup label="${group.category}">`;
         group.list.forEach(a => {
@@ -510,6 +610,9 @@
     function init() {
       initMapSelect();
 
+      document.getElementById('sync-client-id').innerText = `ID: ${CLIENT_ID}`;
+      document.getElementById('sync-topic-name').innerText = TOPIC_NAME;
+
       const blueCtrl = document.getElementById('blue-controls');
       const redCtrl = document.getElementById('red-controls');
       const blueItems = document.getElementById('blue-items');
@@ -523,7 +626,7 @@
           <div class="player-row">
             <span class="player-label" style="color:#00b4d8;">BLUE Player ${i}</span>
             <div class="player-row-inputs">
-              <select id="select-player-${id}" onchange="sendState()">
+              <select id="select-player-${id}" onchange="sendState(true)">
                 <option value="${defaultName}">${defaultName}</option>
               </select>
               ${createAgentSelectHTML(id)}
@@ -547,7 +650,7 @@
           <div class="player-row">
             <span class="player-label" style="color:#ff4655;">RED Player ${i}</span>
             <div class="player-row-inputs">
-              <select id="select-player-${id}" onchange="sendState()">
+              <select id="select-player-${id}" onchange="sendState(true)">
                 <option value="${defaultName}">${defaultName}</option>
               </select>
               ${createAgentSelectHTML(id)}
@@ -569,6 +672,7 @@
         document.head.appendChild(style);
       }
 
+      addSyncLog("初期状態を取得中...");
       loadLatestState().finally(() => {
         listenForUpdates();
       });
@@ -638,13 +742,16 @@
             pendingPresets = null;
           }
 
+          addSyncLog(`シート読込完了 (${loadedTeamsData.length}チーム)`, "log-ok");
+
           if (!silent) {
-            sendState();
+            sendState(true);
             alert(`${loadedTeamsData.length} 件のチーム情報を読み込みました！`);
           }
         })
         .catch(err => {
           console.error(err);
+          addSyncLog("シート読込失敗", "log-err");
           if (!silent) alert("データの取得に失敗しました。スプレッドシートのアクセス権を確認してください。");
         });
     }
@@ -688,7 +795,7 @@
         }
       }
 
-      sendState();
+      sendState(true);
     }
 
     function resetCharacters() {
@@ -701,7 +808,7 @@
           }
         });
       }
-      sendState();
+      sendState(true);
     }
 
     function resetAllState() {
@@ -736,85 +843,97 @@
           }
         });
       }
-      sendState();
+      sendState(true);
     }
 
     function renderUI(data, ignoreSender = false) {
       if (!data) return;
-      if (!ignoreSender && data.senderId && data.senderId === CLIENT_ID) return;
+
+      // 自分の送信の折り返し受信：入力上書きはせずSSE疎通確認だけログに表示
+      if (!ignoreSender && data.senderId && data.senderId === CLIENT_ID) {
+        document.getElementById('sync-last-rx').innerText = `${getTimeStr()} (自分)`;
+        addSyncLog("SSE折り返し確認OK（配信届いています）", "log-rx");
+        return;
+      }
 
       isRemoteUpdating = true;
-
-      if (data.sheetId !== undefined) {
-        document.getElementById('sheet-id-input').value = data.sheetId;
-        // 管理画面側で新しいシートIDを受信したら自動でシートを読み込む（4KB制限回避）
-        if (!isOBS && data.sheetId && data.sheetId !== lastLoadedSheetId) {
-          pendingPresets = data.selectedPresets || null;
-          fetchSheetData(true);
-        }
-      }
-
-      if (data.selectedPresets && loadedTeamsData.length > 0) {
-        if (data.selectedPresets.blue !== undefined) {
-          document.getElementById('select-team-blue-preset').value = data.selectedPresets.blue;
-        }
-        if (data.selectedPresets.red !== undefined) {
-          document.getElementById('select-team-red-preset').value = data.selectedPresets.red;
-        }
-      }
-
-      if (data.gameTitle !== undefined) {
-        document.getElementById('game-title-input').value = data.gameTitle;
-        document.getElementById('game-title-display').innerText = data.gameTitle;
-      }
-
-      if (data.teams) {
-        if (data.teams.blue) {
-          document.getElementById('team-blue-name-input').value = data.teams.blue.name;
-          document.getElementById('team-blue-short-input').value = data.teams.blue.short || "";
-          document.getElementById('team-blue-logo-input').value = data.teams.blue.logo || "";
-          document.getElementById('team-blue-name').innerText = data.teams.blue.name;
-          setSafeImage(data.teams.blue.logo, document.getElementById('team-blue-logo-img'));
-        }
-
-        if (data.teams.red) {
-          document.getElementById('team-red-name-input').value = data.teams.red.name;
-          document.getElementById('team-red-short-input').value = data.teams.red.short || "";
-          document.getElementById('team-red-logo-input').value = data.teams.red.logo || "";
-          document.getElementById('team-red-name').innerText = data.teams.red.name;
-          setSafeImage(data.teams.red.logo, document.getElementById('team-red-logo-img'));
-        }
-      }
-
-      if (data.map) {
-        document.getElementById('map-select').value = data.map;
-        document.getElementById('map-img-display').src = `images/${data.map}.png`;
-        document.getElementById('map-name-display').innerText = data.map.toUpperCase();
-      }
-
-      if (data.players) {
-        Object.keys(data.players).forEach(id => {
-          const p = data.players[id];
-          const pSelect = document.getElementById(`select-player-${id}`);
-          if (pSelect) {
-            if (!Array.from(pSelect.options).some(opt => opt.value === p.name)) {
-              pSelect.innerHTML += `<option value="${p.name}">${p.name}</option>`;
-            }
-            pSelect.value = p.name;
-            document.getElementById(`select-agent-${id}`).value = p.agent;
-            document.getElementById(`name-${id}`).innerText = p.name;
-            document.getElementById(`img-${id}`).src = `images/${p.agent}.png`;
+      try {
+        if (data.sheetId !== undefined) {
+          document.getElementById('sheet-id-input').value = data.sheetId;
+          if (!isOBS && data.sheetId && data.sheetId !== lastLoadedSheetId) {
+            pendingPresets = data.selectedPresets || null;
+            fetchSheetData(true);
           }
-        });
-      }
+        }
 
-      setTimeout(() => {
-        isRemoteUpdating = false;
-      }, 200);
+        if (data.selectedPresets && loadedTeamsData.length > 0) {
+          if (data.selectedPresets.blue !== undefined) {
+            document.getElementById('select-team-blue-preset').value = data.selectedPresets.blue;
+          }
+          if (data.selectedPresets.red !== undefined) {
+            document.getElementById('select-team-red-preset').value = data.selectedPresets.red;
+          }
+        }
+
+        if (data.gameTitle !== undefined) {
+          document.getElementById('game-title-input').value = data.gameTitle;
+          document.getElementById('game-title-display').innerText = data.gameTitle;
+        }
+
+        if (data.teams) {
+          if (data.teams.blue) {
+            document.getElementById('team-blue-name-input').value = data.teams.blue.name;
+            document.getElementById('team-blue-short-input').value = data.teams.blue.short || "";
+            document.getElementById('team-blue-logo-input').value = data.teams.blue.logo || "";
+            document.getElementById('team-blue-name').innerText = data.teams.blue.name;
+            setSafeImage(data.teams.blue.logo, document.getElementById('team-blue-logo-img'));
+          }
+          if (data.teams.red) {
+            document.getElementById('team-red-name-input').value = data.teams.red.name;
+            document.getElementById('team-red-short-input').value = data.teams.red.short || "";
+            document.getElementById('team-red-logo-input').value = data.teams.red.logo || "";
+            document.getElementById('team-red-name').innerText = data.teams.red.name;
+            setSafeImage(data.teams.red.logo, document.getElementById('team-red-logo-img'));
+          }
+        }
+
+        if (data.map) {
+          document.getElementById('map-select').value = data.map;
+          document.getElementById('map-img-display').src = `images/${data.map}.png`;
+          document.getElementById('map-name-display').innerText = data.map.toUpperCase();
+        }
+
+        if (data.players) {
+          Object.keys(data.players).forEach(id => {
+            const p = data.players[id];
+            const pSelect = document.getElementById(`select-player-${id}`);
+            if (pSelect) {
+              if (!Array.from(pSelect.options).some(opt => opt.value === p.name)) {
+                pSelect.innerHTML += `<option value="${p.name}">${p.name}</option>`;
+              }
+              pSelect.value = p.name;
+              document.getElementById(`select-agent-${id}`).value = p.agent;
+              document.getElementById(`name-${id}`).innerText = p.name;
+              document.getElementById(`img-${id}`).src = `images/${p.agent}.png`;
+            }
+          });
+        }
+
+        const fromId = data.senderId || "不明";
+        document.getElementById('sync-last-rx').innerText = `${getTimeStr()} (${fromId})`;
+        addSyncLog(ignoreSender ? `最新状態を復元 (ID:${fromId})` : `受信反映 (ID:${fromId})`, "log-rx");
+      } catch (e) {
+        console.error("画面反映エラー:", e);
+        addSyncLog("画面反映エラー", "log-err");
+      } finally {
+        setTimeout(() => {
+          isRemoteUpdating = false;
+        }, 200);
+      }
     }
 
     let sendTimer = null;
-    function sendState() {
+    function sendState(immediate = false) {
       if (isRemoteUpdating) return;
 
       const sheetId = document.getElementById('sheet-id-input').value.trim();
@@ -851,7 +970,6 @@
 
       clearTimeout(sendTimer);
       sendTimer = setTimeout(() => {
-        // loadedTeamsData は送らないことで ntfy.sh の 4KB 制限を回避
         const data = {
           senderId: CLIENT_ID,
           sheetId: sheetId,
@@ -878,19 +996,44 @@
           });
         }
 
+        const payload = JSON.stringify(data);
+        const bytes = new Blob([payload]).size;
+
+        if (bytes > 3800) {
+          addSyncLog(`警告: 容量大 (${bytes}B / 上限4096B)`, "log-warn");
+        }
+
         fetch(TOPIC_URL, {
           method: 'POST',
-          body: JSON.stringify(data)
-        }).catch(err => console.error("送信エラー:", err));
-      }, 100);
+          body: payload
+        })
+        .then(res => {
+          if (res.status === 429) {
+            setSyncStatus("🔴 送信制限中 (429)", "#ff6b6b");
+            addSyncLog("送信制限(429) 少し待ってください", "log-err");
+          } else if (!res.ok) {
+            setSyncStatus(`🔴 送信エラー (${res.status})`, "#ff6b6b");
+            addSyncLog(`送信エラー HTTP ${res.status}`, "log-err");
+          } else {
+            document.getElementById('sync-last-tx').innerText = `${getTimeStr()} (${bytes}B)`;
+            setSyncStatus("🟢 同期接続中", "#2ecc71");
+            addSyncLog(`送信OK (${bytes}B)`, "log-ok");
+          }
+        })
+        .catch(err => {
+          console.error("送信エラー:", err);
+          setSyncStatus("🔴 通信エラー", "#ff6b6b");
+          addSyncLog("送信失敗（ネット接続確認）", "log-err");
+        });
+      }, immediate ? 50 : 350);
     }
 
-    // 起動時に直近の最新状態を取得して復元する
     function loadLatestState() {
       return fetch(TOPIC_URL + "/json?poll=1&since=24h")
         .then(res => res.text())
         .then(text => {
           const lines = text.trim().split('\n').filter(Boolean);
+          let restored = false;
           for (let i = lines.length - 1; i >= 0; i--) {
             try {
               const msg = JSON.parse(lines[i]);
@@ -898,17 +1041,36 @@
                 const data = JSON.parse(msg.message);
                 if (data && data.players) {
                   renderUI(data, true);
+                  restored = true;
                   break;
                 }
               }
             } catch (e) {}
           }
+          if (!restored) {
+            addSyncLog("履歴なし（初期値で開始）");
+          }
         })
-        .catch(err => console.warn("初期状態の取得スキップ:", err));
+        .catch(err => {
+          console.warn("初期状態の取得スキップ:", err);
+          addSyncLog("履歴取得スキップ", "log-warn");
+        });
     }
 
     function listenForUpdates() {
-      const eventSource = new EventSource(TOPIC_URL + "/sse");
+      if (eventSource) {
+        eventSource.close();
+      }
+      clearTimeout(reconnectTimer);
+
+      setSyncStatus("🟡 接続中...", "#ffb142");
+      eventSource = new EventSource(TOPIC_URL + "/sse");
+
+      eventSource.onopen = () => {
+        setSyncStatus("🟢 同期接続中", "#2ecc71");
+        addSyncLog("リアルタイム受信を開始", "log-ok");
+      };
+
       eventSource.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data);
@@ -918,8 +1080,23 @@
           }
         } catch (e) {
           console.warn("受信データのパース失敗:", e);
+          addSyncLog("受信データ解析失敗（非JSON）", "log-warn");
         }
       };
+
+      eventSource.onerror = () => {
+        setSyncStatus("🟡 切断・3秒後に再接続...", "#ffb142");
+        addSyncLog("接続切れ → 再接続待機", "log-warn");
+        eventSource.close();
+        reconnectTimer = setTimeout(listenForUpdates, 3000);
+      };
+    }
+
+    function manualReconnect() {
+      addSyncLog("手動で再接続を実行...", "log-warn");
+      loadLatestState().finally(() => {
+        listenForUpdates();
+      });
     }
 
     function togglePanel() {
